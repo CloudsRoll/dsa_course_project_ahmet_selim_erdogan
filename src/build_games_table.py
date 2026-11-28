@@ -4,7 +4,9 @@ Usage:
     python src/build_games_table.py <username> [<username> ...]
 
 Reads  data/raw/lichess_<username>.ndjson for each account
-Writes data/processed/games.csv  (safe to commit: opponent names are hashed)
+Writes data/processed/games.csv
+Opponent names are hashed so they don't appear in the CSV. The games themselves
+are public on Lichess, and game_id links to them.
 """
 import argparse
 import hashlib
