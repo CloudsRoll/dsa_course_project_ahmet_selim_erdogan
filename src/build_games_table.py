@@ -1,9 +1,9 @@
 """Turn the raw Lichess export into one tidy row per game, from *my* point of view.
 
 Usage:
-    python src/build_games_table.py <lichess_username>
+    python src/build_games_table.py <username> [<username> ...]
 
-Reads  data/raw/lichess_games.ndjson
+Reads  data/raw/lichess_<username>.ndjson for each account
 Writes data/processed/games.csv  (safe to commit: opponent names are hashed)
 """
 import argparse
@@ -14,7 +14,7 @@ from pathlib import Path
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
-RAW = ROOT / "data" / "raw" / "lichess_games.ndjson"
+RAW_DIR = ROOT / "data" / "raw"
 OUT = ROOT / "data" / "processed" / "games.csv"
 
 
@@ -45,6 +45,7 @@ def row(g: dict, me: str) -> dict | None:
     opening = g.get("opening") or {}
 
     return {
+        "account": me,
         "game_id": g["id"],
         "played_at_utc": pd.to_datetime(g["createdAt"], unit="ms", utc=True),
         "ended_at_utc": pd.to_datetime(g.get("lastMoveAt", g["createdAt"]), unit="ms", utc=True),
@@ -77,14 +78,15 @@ def row(g: dict, me: str) -> dict | None:
     }
 
 
-def main(username: str) -> pd.DataFrame:
-    me = username.lower()
+def main(usernames: list[str]) -> pd.DataFrame:
     rows = []
-    with RAW.open(encoding="utf-8") as f:
-        for line in f:
-            r = row(json.loads(line), me)
-            if r:
-                rows.append(r)
+    for username in usernames:
+        me = username.lower()
+        with (RAW_DIR / f"lichess_{me}.ndjson").open(encoding="utf-8") as f:
+            for line in f:
+                r = row(json.loads(line), me)
+                if r:
+                    rows.append(r)
     df = pd.DataFrame(rows).sort_values("played_at_utc").reset_index(drop=True)
     OUT.parent.mkdir(parents=True, exist_ok=True)
     df.to_csv(OUT, index=False)
@@ -93,7 +95,7 @@ def main(username: str) -> pd.DataFrame:
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("username")
-    df = main(ap.parse_args().username)
+    ap.add_argument("usernames", nargs="+")
+    df = main(ap.parse_args().usernames)
     print(f"Wrote {len(df)} games to {OUT.relative_to(ROOT)}")
-    print(df[["speed", "result"]].value_counts().unstack(fill_value=0))
+    print(df[["account", "speed", "result"]].value_counts().unstack(fill_value=0))
