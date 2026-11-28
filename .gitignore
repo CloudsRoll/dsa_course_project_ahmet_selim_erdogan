@@ -1,16 +1,2 @@
-# --- Personal data: raw exports stay local (repo will be PUBLIC at evaluation) ---
-data/raw/*
-!data/raw/.gitkeep
-
-# Python
-__pycache__/
-*.py[cod]
-.venv/
-venv/
-.env
-.ipynb_checkpoints/
-
-# OS / editors
+data/raw/
 .DS_Store
-.vscode/
-.idea/
