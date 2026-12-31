@@ -1,7 +1,7 @@
 """Load data/games.csv and add the columns used in the analysis.
 
 Everything is from my point of view (ahmet2004). Times are converted to
-Istanbul time, because "night", "weekday" and exam weeks only make sense locally.
+Istanbul time.
 """
 from pathlib import Path
 
@@ -12,44 +12,31 @@ ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data" / "games.csv"
 TZ = "Europe/Istanbul"
 
-# --- life periods -----------------------------------------------------------
-# Schools in Turkey closed on 16 March 2020 and reopened on 6 September 2021.
-LOCKDOWN = ("2020-03-16", "2021-09-05")
-# I started at Sabancı in autumn 2022.
-UNI_START = "2022-09-26"
-
-# Final weeks: first two weeks of June (spring) and of January (fall), +/- 3 days.
-FINAL_WINDOWS = [((5, 29), (6, 17)), ((12, 29), (1, 17))]
-
-SESSION_GAP_MIN = 30  # a break longer than this starts a new session
+OPENING_MOVES = 10       # "opening phase" = my first 10 moves
+MIN_GAMES_PER_OPENING = 40
 
 
-def in_final_window(ts: pd.Timestamp) -> bool:
-    md = (ts.month, ts.day)
-    for start, end in FINAL_WINDOWS:
-        if start <= end:
-            if start <= md <= end:
-                return True
-        elif md >= start or md <= end:  # window wraps over new year
-            return True
-    return False
-
-
-def period(ts: pd.Timestamp) -> str:
-    if pd.Timestamp(LOCKDOWN[0]) <= ts <= pd.Timestamp(LOCKDOWN[1]) + pd.Timedelta(days=1):
-        return "lockdown"
-    if ts >= pd.Timestamp(UNI_START):
-        return "uni_finals" if in_final_window(ts) else "uni_normal"
-    return "other"
-
-
-def think_times(clocks_cs: str, increment_s: float) -> np.ndarray:
-    """Seconds spent on each of my moves, from the remaining-clock list."""
+def clock_list(clocks_cs) -> np.ndarray:
+    """My remaining clock (seconds) after each of my moves."""
     if not isinstance(clocks_cs, str) or not clocks_cs.strip():
         return np.array([])
-    c = np.array([int(x) for x in clocks_cs.split()]) / 100
-    spent = -np.diff(c) + (increment_s or 0)
-    return np.clip(spent, 0, None)
+    return np.array([int(x) for x in clocks_cs.split()]) / 100
+
+
+def think_times(clocks: np.ndarray, increment_s: float) -> np.ndarray:
+    """Seconds spent on each of my moves (the first move is not timed on Lichess)."""
+    if len(clocks) < 2:
+        return np.array([])
+    return np.clip(-np.diff(clocks) + (increment_s or 0), 0, None)
+
+
+def opening_time_share(clocks: np.ndarray, initial_s: float, increment_s: float,
+                       n: int = OPENING_MOVES) -> float:
+    """Share of my starting clock used on my first n moves."""
+    if len(clocks) < n or not initial_s:
+        return np.nan
+    used = initial_s - clocks[n - 1] + (increment_s or 0) * n
+    return used / initial_s
 
 
 def load(path: Path = DATA, standard_only: bool = True) -> pd.DataFrame:
@@ -64,12 +51,7 @@ def load(path: Path = DATA, standard_only: bool = True) -> pd.DataFrame:
     df["date"] = local.dt.normalize()
     df["year"] = local.dt.year
     df["hour"] = local.dt.hour
-    df["weekday"] = local.dt.dayofweek          # 0 = Monday
-    df["is_weekend"] = df["weekday"] >= 5
-    df["is_night"] = df["hour"].between(0, 5)
-    df["period"] = local.map(period)
 
-    # time control, e.g. "60+0"
     df["time_control"] = (df["clock_initial_s"].fillna(0).astype(int).astype(str) + "+"
                           + df["clock_increment_s"].fillna(0).astype(int).astype(str))
     df["duration_min"] = (df["end"] - df["start"]).dt.total_seconds() / 60
@@ -83,21 +65,26 @@ def load(path: Path = DATA, standard_only: bool = True) -> pd.DataFrame:
     # how the game ended
     df["lost_on_time"] = (df["result"] == "loss") & df["status"].isin(["outoftime", "timeout"])
     df["resigned"] = (df["result"] == "loss") & (df["status"] == "resign")
+    df["ending"] = np.select(
+        [df["result"] == "win", df["result"] == "draw", df["lost_on_time"], df["resigned"]],
+        ["win", "draw", "lost on time", "resigned"], "lost by mate / other")
 
-    # sessions
-    gap = df["start"].diff().dt.total_seconds() / 60
-    df["session_id"] = ((gap > SESSION_GAP_MIN) | gap.isna()).cumsum()
-    df["game_in_session"] = df.groupby("session_id").cumcount() + 1
-    df["prev_result"] = df.groupby("session_id")["result"].shift()
+    # openings (names come from Lichess, e.g. "Sicilian Defense: Grand Prix Attack")
+    name = df["opening_name"].fillna("Unknown")
+    df["opening_family"] = name.str.split(":").str[0].str.strip()
+    df["opening_variation"] = name.str.split(":").str[1].str.strip().fillna("(main line)")
+    df["eco_group"] = df["opening_eco"].str[0]                      # A-E
+    moves = df["moves"].fillna("").str.split()
+    df["white_first_move"] = moves.str[0]
+    df["black_first_move"] = moves.str[1]
+    df["opening_key"] = df["opening_family"] + " (" + df["color"] + ")"
 
     # clock use
-    tt = [think_times(c, i) for c, i in zip(df["my_clocks_cs"], df["clock_increment_s"])]
+    clocks = [clock_list(c) for c in df["my_clocks_cs"]]
+    tt = [think_times(c, i) for c, i in zip(clocks, df["clock_increment_s"])]
     df["median_think_s"] = [np.median(t) if len(t) else np.nan for t in tt]
-    df["max_think_s"] = [t.max() if len(t) else np.nan for t in tt]
-    df["moves_under_5s_left"] = [
-        int((np.array([int(x) for x in c.split()]) < 500).sum()) if isinstance(c, str) and c.strip() else 0
-        for c in df["my_clocks_cs"]
-    ]
+    df["opening_time_share"] = [opening_time_share(c, i0, inc) for c, i0, inc in
+                                zip(clocks, df["clock_initial_s"], df["clock_increment_s"])]
     return df
 
 
@@ -106,12 +93,7 @@ def human_games(df: pd.DataFrame) -> pd.DataFrame:
     return df[df["rated"] & ~df["opp_is_bot"] & df["opp_rating"].notna()].copy()
 
 
-def daily_counts(df: pd.DataFrame, start: str, end: str) -> pd.DataFrame:
-    """One row per calendar day (including days with no games)."""
-    days = pd.date_range(start, end, freq="D")
-    counts = df.groupby("date").size().reindex(days, fill_value=0)
-    out = pd.DataFrame({"date": days, "games": counts.values})
-    out["weekday"] = out["date"].dt.dayofweek
-    out["is_weekend"] = out["weekday"] >= 5
-    out["period"] = out["date"].map(period)
-    return out
+def common_openings(df: pd.DataFrame, min_games: int = MIN_GAMES_PER_OPENING) -> pd.DataFrame:
+    """Keep opening + colour combinations with at least `min_games` games."""
+    counts = df["opening_key"].value_counts()
+    return df[df["opening_key"].isin(counts[counts >= min_games].index)].copy()
